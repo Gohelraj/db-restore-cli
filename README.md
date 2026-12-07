@@ -21,15 +21,11 @@ Choose the appropriate binary for your system:
 
 Before using the tool, ensure you have:
 
-1. **PostgreSQL client tools** installed:
-   - `psql`, `pg_restore`, `pg_isready`
-   - Usually included with PostgreSQL installation
+1. **PostgreSQL client tools** installed (`psql`, `pg_restore`, `pg_isready`), **or** Docker, to restore into a container with `--docker`
 
-2. **AWS CLI** (for S3 operations):
-   - Install from [AWS CLI official page](https://aws.amazon.com/cli/)
-   - Configure with `aws configure`
+2. **AWS credentials** (for S3 restores): a profile in `~/.aws/config` or `~/.aws/credentials`. The [AWS CLI](https://aws.amazon.com/cli/) is only needed for automatic SSO login (`aws sso login`).
 
-3. **PostgreSQL server** running and accessible
+3. **PostgreSQL server** running and accessible (not needed with `--docker`)
 
 ### ⚙️ Setup Instructions
 
@@ -182,15 +178,40 @@ Before using the tool, ensure you have:
 
 ### 🎯 How to Use
 
-1. **Start the tool** by running the binary
-2. **Choose source**: Cloud (S3) or Local File
-3. **Follow the interactive prompts:**
-   - Select AWS profile and environment (for S3)
-   - Choose service and backup file
-   - Configure database options
-   - Confirm restoration
+1. **Start the tool** by running the binary. On first run, a setup wizard stores your settings in `~/.db-restore/config.json`. Run `db-restore --config` to change them later.
+2. **Choose source**: Cloud (S3), Local File, **repeat a recent restore**, or **clean up old restores**.
+3. **Choose target**: your configured PostgreSQL server, or a **throwaway Docker container**. The container's PostgreSQL version is matched to the dump automatically.
+4. **Follow the prompts**: pick the AWS profile, environment, service and backup (the latest is marked ⭐), then set the database options and confirm.
 
-The tool provides a user-friendly menu interface with arrow key navigation.
+Downloads stream to disk with a progress bar. An interrupted download resumes where it stopped the next time you run the same restore.
+
+### 🤖 Non-interactive / scripted use
+
+Every prompt has a matching flag. Without a terminal (or with `--non-interactive`), the tool fails rather than prompting.
+
+```bash
+db-restore --env dev --profile dev --service orders --latest --yes      # newest backup, generated DB name
+db-restore --file ./orders.dump --db orders_copy --docker --yes          # local dump into a container
+db-restore --env dev --service orders --latest --db orders --mode replace --yes
+db-restore --repeat-last --latest                                        # redo last restore with a fresh backup
+db-restore history                                                       # recent restores
+db-restore cleanup --older-than 14d                                      # drop old restored DBs / containers
+db-restore --help                                                        # all flags
+```
+
+Replacing a database that looks like production asks you to type the database name first. A database looks like production when the environment is `prod`, its name contains `prod`, or the server is not on localhost. In scripts, pass `--confirm <db name>` instead.
+
+### 🔐 Password storage
+
+The PostgreSQL password is never written to the config file in plain text. It is kept in the **macOS Keychain**, **libsecret** (`secret-tool`) on Linux, or encrypted with **Windows DPAPI**. Without any of those, it goes in `~/.pgpass` (mode 600). Passwords saved in plain text by older versions are moved automatically on first run. `PG_PASSWORD` / `PGPASSWORD` environment variables still take precedence.
+
+### 🧹 Cleanup
+
+`db-restore cleanup` lists databases this tool created, using the restore history or the generated name pattern (`dev_service_2025_01_31`, `service_local_2025_01_31`). It also lists Docker containers the tool created. Each entry shows its size and age. Select entries with Space, then press Enter. Their DBeaver connections are removed too.
+
+### ⬆️ Updates
+
+At most once a day, the tool checks GitHub for a newer release and prints a notice when one exists. Disable this with `--no-update-check` or `DB_RESTORE_NO_UPDATE_CHECK=1`. Check your installed version with `db-restore --version`.
 
 ### 💡 Example Usage
 
@@ -221,17 +242,20 @@ The tool provides a user-friendly menu interface with arrow key navigation.
 
 ## 🔧 Supported Features
 
-- **Multiple backup formats**: `.sql`, `.dump`, `.tar.gz`, `.tgz`, `.gz`
-- **S3 integration**: Direct restore from AWS S3 buckets
-- **DBeaver integration**: Automatic connection creation
-- **Multi-environment support**: Dev, staging, production
-- **Interactive interface**: Arrow key navigation
-- **Database flexibility**: Create new, replace existing, or restore to existing databases
+- **Multiple backup formats**: `.sql`, `.sql.gz`, `.dump`, `.tar`, `.tar.gz`, `.tgz`, and pg_dump directory format. The format is detected from file contents, not the extension.
+- **S3 integration**: streaming, resumable downloads with progress, using AWS SSO or standard profiles
+- **Docker target**: restore into a version-matched `postgres:<major>-alpine` container, so no local PostgreSQL is needed
+- **DBeaver integration**: connections are created automatically, with the password saved in DBeaver's own encrypted `credentials-config.json` (never in plain text), so restored databases open without a prompt. Use `--no-dbeaver-password` to skip saving it. Close DBeaver during a restore, or it may overwrite the new connection when it exits.
+- **Multi-environment support**: dev, staging, production, with a typed confirmation before production-like drops
+- **Interactive or scripted**: arrow-key menus, or flags for every option
+- **History & cleanup**: repeat recent restores and remove old ones
+- **Database flexibility**: create new, replace existing, or restore into existing databases
+- **Restore logs**: full `pg_restore`/`psql` output saved to `~/.db-restore/logs/`
 
 ## 🐛 Common Issues & Solutions
 
-### Windows DBeaver Password Issue
-If DBeaver asks for password after restore:
+### DBeaver Asks for a Password
+This happens when the restore ran with `--no-dbeaver-password`, or when DBeaver's credentials file can't be read (for example, a master password is set). The restore output says which. To fix it:
 1. Right-click the connection in DBeaver
 2. Select "Edit Connection" 
 3. Enter your PostgreSQL password
