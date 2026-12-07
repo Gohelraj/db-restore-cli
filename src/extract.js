@@ -186,10 +186,17 @@ async function gzipIsTar(src) {
     });
 }
 
+// On Windows prefer the built-in bsdtar: Git Bash's GNU tar on PATH reads "C:\..." as a remote host.
+function tarCommand() {
+    if (process.platform !== 'win32') return 'tar';
+    const builtIn = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    return fs.existsSync(builtIn) ? builtIn : 'tar';
+}
+
 function extractTar(src, destDir, gzipped) {
     fs.mkdirSync(destDir, { recursive: true });
     console.log('📦 Extracting tar archive...');
-    runSync('tar', [gzipped ? '-xzf' : '-xf', src, '-C', destDir]);
+    runSync(tarCommand(), [gzipped ? '-xzf' : '-xf', src, '-C', destDir]);
 }
 
 /**
@@ -244,5 +251,6 @@ module.exports = {
     prepareDump,
     describeDump,
     gunzipFile,
-    readHeader
+    readHeader,
+    tarCommand
 };

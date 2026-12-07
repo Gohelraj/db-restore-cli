@@ -81,7 +81,8 @@ test('prepareDump detects gzip by content even without .gz extension', async () 
     assert.equal(dump.format, 'custom');
 });
 
-const hasTar = spawnSync('tar', ['--version']).status === 0;
+const tar = extract.tarCommand();
+const hasTar = spawnSync(tar, ['--version']).status === 0;
 
 test('prepareDump extracts tar.gz archives and picks the dump', { skip: !hasTar && 'tar not installed' }, async () => {
     const dir = tmpDir();
@@ -90,7 +91,8 @@ test('prepareDump extracts tar.gz archives and picks the dump', { skip: !hasTar 
     fs.writeFileSync(path.join(src, 'README.txt'), 'notes');
     fs.writeFileSync(path.join(src, 'nested', 'svc.dump'), buildCustomHeader());
     const archive = path.join(dir, 'svc_2025-01-01.tar.gz');
-    assert.equal(spawnSync('tar', ['-czf', archive, '-C', src, '.']).status, 0);
+    const created = spawnSync(tar, ['-czf', archive, '-C', src, '.'], { encoding: 'utf8' });
+    assert.equal(created.status, 0, created.stderr);
 
     const dump = await extract.prepareDump(archive, path.join(dir, 'work'));
     assert.equal(dump.format, 'custom');
