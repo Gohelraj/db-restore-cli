@@ -24,3 +24,5 @@ npm-debug.log*
 .history/
 
 .DS_Store
+# release artifacts (published via GitHub Releases)
+dist/

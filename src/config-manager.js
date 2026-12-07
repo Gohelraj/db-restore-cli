@@ -1,9 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const readline = require('readline');
+const ui = require('./ui');
+const secrets = require('./secrets');
 
-const CONFIG_DIR = path.join(os.homedir(), '.db-restore');
+const CONFIG_DIR = process.env.DB_RESTORE_HOME || path.join(os.homedir(), '.db-restore');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 
 const DEFAULTS = {
@@ -15,25 +16,14 @@ const DEFAULTS = {
     AWS_REGION_PROD: 'eu-south-1',
     AWS_PROFILES: 'dev,stage,prod,default',
     PG_USER: 'postgres',
-    PG_PASSWORD: '',
     PG_HOST: 'localhost',
-    PG_PORT: '5432',
-    LOCAL_TEMP_DIR: path.join(os.tmpdir(), 'db-restore'),
-    MAX_RETRIES: '3'
+    PG_PORT: '5432'
 };
 
-const CONFIG_PROMPTS = [
-    { key: 'S3_BUCKET_DEV', label: 'S3 Bucket (Dev)', required: false },
-    { key: 'S3_BUCKET_STAGE', label: 'S3 Bucket (Stage)', required: false },
-    { key: 'S3_BUCKET_PROD', label: 'S3 Bucket (Prod)', required: false },
-    { key: 'AWS_REGION_DEV', label: 'AWS Region (Dev)', required: false },
-    { key: 'AWS_REGION_STAGE', label: 'AWS Region (Stage)', required: false },
-    { key: 'AWS_REGION_PROD', label: 'AWS Region (Prod)', required: false },
-    { key: 'AWS_PROFILES', label: 'AWS Profiles (comma-separated)', required: false },
-    { key: 'PG_USER', label: 'PostgreSQL User', required: true },
-    { key: 'PG_PASSWORD', label: 'PostgreSQL Password', required: false, sensitive: true },
-    { key: 'PG_HOST', label: 'PostgreSQL Host', required: true },
-    { key: 'PG_PORT', label: 'PostgreSQL Port', required: true }
+const SECTIONS = [
+    { title: '📦 S3 Bucket Configuration', keys: [['S3_BUCKET_DEV', 'S3 Bucket (Dev)'], ['S3_BUCKET_STAGE', 'S3 Bucket (Stage)'], ['S3_BUCKET_PROD', 'S3 Bucket (Prod)']] },
+    { title: '☁️  AWS Configuration', keys: [['AWS_REGION_DEV', 'AWS Region (Dev)'], ['AWS_REGION_STAGE', 'AWS Region (Stage)'], ['AWS_REGION_PROD', 'AWS Region (Prod)'], ['AWS_PROFILES', 'AWS Profiles (comma-separated)']] },
+    { title: '🐘 PostgreSQL Configuration', keys: [['PG_USER', 'PostgreSQL User'], ['PG_HOST', 'PostgreSQL Host'], ['PG_PORT', 'PostgreSQL Port']] }
 ];
 
 class ConfigManager {
@@ -46,126 +36,92 @@ class ConfigManager {
     }
 
     load() {
-        if (this.configExists()) {
-            try {
-                const data = fs.readFileSync(CONFIG_FILE, 'utf8');
-                this.config = JSON.parse(data);
-                return true;
-            } catch (error) {
-                console.error(`⚠️  Error reading config: ${error.message}`);
-                return false;
-            }
+        if (!this.configExists()) return false;
+        try {
+            this.config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+            return true;
+        } catch (error) {
+            console.error(`⚠️  Error reading config: ${error.message}`);
+            return false;
         }
-        return false;
     }
 
     save() {
-        if (!fs.existsSync(CONFIG_DIR)) {
-            fs.mkdirSync(CONFIG_DIR, { recursive: true });
-        }
-        fs.writeFileSync(CONFIG_FILE, JSON.stringify(this.config, null, 2));
+        fs.mkdirSync(CONFIG_DIR, { recursive: true });
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(this.config, null, 2), { mode: 0o600 });
+        if (process.platform !== 'win32') fs.chmodSync(CONFIG_FILE, 0o600);
     }
 
     get(key) {
         return this.config[key] ?? DEFAULTS[key] ?? '';
     }
 
-    set(key, value) {
-        this.config[key] = value;
+    connection() {
+        return { user: this.get('PG_USER'), host: this.get('PG_HOST'), port: this.get('PG_PORT') };
     }
 
-    applyToEnv() {
-        // Merge defaults with saved config and apply to process.env
-        const merged = { ...DEFAULTS, ...this.config };
-        for (const [key, value] of Object.entries(merged)) {
-            if (!process.env[key] && value) {
-                process.env[key] = value;
-            }
+    // Moves a plaintext PG_PASSWORD left by older versions into the OS secret store.
+    migratePlaintextPassword() {
+        if (!this.config.PG_PASSWORD) return;
+        try {
+            const stored = secrets.storePassword(this.connection(), this.config.PG_PASSWORD);
+            delete this.config.PG_PASSWORD;
+            Object.assign(this.config, stored);
+            this.save();
+            console.log(`🔐 Moved PostgreSQL password out of ${CONFIG_FILE} into ${secrets.describeStore(stored.PG_PASSWORD_STORE)}`);
+        } catch (error) {
+            console.warn(`⚠️  Could not move password to a secure store (${error.message}); it remains in ${CONFIG_FILE}`);
         }
     }
 
-    async prompt(question, defaultValue = '', sensitive = false) {
-        return new Promise((resolve) => {
-            const rl = readline.createInterface({
-                input: process.stdin,
-                output: process.stdout
-            });
-
-            const defaultHint = defaultValue ? ` [${sensitive ? '****' : defaultValue}]` : '';
-            rl.question(`${question}${defaultHint}: `, (answer) => {
-                rl.close();
-                resolve(answer.trim() || defaultValue);
-            });
-        });
+    applyToEnv() {
+        const merged = { ...DEFAULTS, ...this.config };
+        for (const [key, value] of Object.entries(merged)) {
+            if (key.startsWith('PG_PASSWORD')) continue;
+            if (!process.env[key] && value) process.env[key] = value;
+        }
+        if (!process.env.PG_PASSWORD) {
+            const password = this.config.PG_PASSWORD || secrets.loadPassword(this.connection(), this.config);
+            if (password) process.env.PG_PASSWORD = password;
+        }
     }
 
-    async runSetup(force = false) {
+    async runSetup() {
         console.clear();
         console.log('╔════════════════════════════════════════════════════════════╗');
         console.log('║           🔧 Database Restore CLI - Configuration          ║');
         console.log('╚════════════════════════════════════════════════════════════╝\n');
+        console.log('Press Enter to keep the value shown in brackets.\n');
 
-        if (!force && this.configExists()) {
-            console.log('✅ Configuration already exists.\n');
-            const rl = readline.createInterface({
-                input: process.stdin,
-                output: process.stdout
-            });
-
-            return new Promise((resolve) => {
-                rl.question('Do you want to reconfigure? (y/N): ', async (answer) => {
-                    rl.close();
-                    if (answer.toLowerCase() !== 'y') {
-                        resolve(false);
-                        return;
-                    }
-                    await this.collectConfig();
-                    resolve(true);
-                });
-            });
-        }
-
-        await this.collectConfig();
-        return true;
-    }
-
-    async collectConfig() {
-        console.log('Press Enter to use default values shown in brackets.\n');
-        console.log('─────────────────────────────────────────────────────────────\n');
-
-        // Load existing config for defaults
         this.load();
 
-        console.log('📦 S3 Bucket Configuration\n');
-        for (const item of CONFIG_PROMPTS.filter(p => p.key.startsWith('S3_'))) {
-            const current = this.get(item.key);
-            const value = await this.prompt(item.label, current);
-            this.set(item.key, value);
+        for (const section of SECTIONS) {
+            console.log(`\n${section.title}\n`);
+            for (const [key, label] of section.keys) {
+                this.config[key] = await ui.prompt(label, { defaultValue: this.get(key) });
+            }
         }
 
-        console.log('\n☁️  AWS Configuration\n');
-        for (const item of CONFIG_PROMPTS.filter(p => p.key.startsWith('AWS_'))) {
-            const current = this.get(item.key);
-            const value = await this.prompt(item.label, current);
-            this.set(item.key, value);
-        }
-
-        console.log('\n🐘 PostgreSQL Configuration\n');
-        for (const item of CONFIG_PROMPTS.filter(p => p.key.startsWith('PG_'))) {
-            const current = this.get(item.key);
-            const value = await this.prompt(item.label, current, item.sensitive);
-            this.set(item.key, value);
+        const hasExisting = Boolean(this.config.PG_PASSWORD_STORE && this.config.PG_PASSWORD_STORE !== 'none') || Boolean(this.config.PG_PASSWORD);
+        const password = await ui.promptHidden('PostgreSQL Password (leave empty for trust auth / ~/.pgpass)', { hasExisting });
+        if (password) {
+            delete this.config.PG_PASSWORD;
+            delete this.config.PG_PASSWORD_DPAPI;
+            Object.assign(this.config, secrets.storePassword(this.connection(), password));
+        } else if (this.config.PG_PASSWORD) {
+            this.migratePlaintextPassword();
         }
 
         this.save();
 
         console.log('\n─────────────────────────────────────────────────────────────');
         console.log(`\n✅ Configuration saved to: ${CONFIG_FILE}`);
+        console.log(`🔐 Password storage: ${secrets.describeStore(this.config.PG_PASSWORD_STORE)}`);
         console.log('💡 Run with --config to modify settings anytime.\n');
     }
 
-    static getConfigPath() {
-        return CONFIG_FILE;
+    static getConfigDir() {
+        return CONFIG_DIR;
     }
 }
 
