@@ -9,6 +9,9 @@ const { PostgresClient } = require('../src/postgres');
 const extract = require('../src/extract');
 const { tmpDir } = require('./helpers');
 
+// Keep stdout clean for Node 18's test runner (see extract.test.js).
+console.log = () => {};
+
 const enabled = process.env.DB_RESTORE_IT === '1';
 const conn = {
     host: process.env.PG_HOST || 'localhost',

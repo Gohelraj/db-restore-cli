@@ -140,7 +140,7 @@ class ProgressBar {
         this.startTime = Date.now();
         this.lastRender = 0;
         this.lastLoggedPct = -10;
-        this.tty = Boolean(process.stdout.isTTY);
+        this.tty = Boolean(process.stderr.isTTY);
     }
 
     update(delta) {
@@ -162,16 +162,16 @@ class ProgressBar {
             const filled = this.total ? Math.round((pct / 100) * width) : 0;
             const bar = '█'.repeat(filled) + '░'.repeat(width - filled);
             const line = `${this.label} ${bar} ${pct.toFixed(1)}% ${sizes} ${formatFileSize(rate)}/s ETA ${formatDuration(eta)}`;
-            process.stdout.write(`\r\x1b[K${line}`);
+            process.stderr.write(`\r\x1b[K${line}`);
         } else if (pct - this.lastLoggedPct >= 10) {
             this.lastLoggedPct = Math.floor(pct / 10) * 10;
-            console.log(`${this.label} ${pct.toFixed(0)}% (${sizes})`);
+            console.error(`${this.label} ${pct.toFixed(0)}% (${sizes})`);
         }
     }
 
     finish() {
         this.render();
-        if (this.tty) process.stdout.write('\n');
+        if (this.tty) process.stderr.write('\n');
     }
 }
 
@@ -182,7 +182,7 @@ class StatusLine {
         this.count = 0;
         this.start = Date.now();
         this.last = 0;
-        this.tty = Boolean(process.stdout.isTTY);
+        this.tty = Boolean(process.stderr.isTTY);
     }
 
     tick(detail = '') {
@@ -191,13 +191,13 @@ class StatusLine {
         if (!this.tty || now - this.last < 200) return;
         this.last = now;
         const elapsed = formatDuration((now - this.start) / 1000);
-        const cols = process.stdout.columns || 100;
+        const cols = process.stderr.columns || 100;
         const line = `${this.label} ${this.count} items | ${elapsed} | ${detail}`;
-        process.stdout.write(`\r\x1b[K${line.slice(0, cols - 1)}`);
+        process.stderr.write(`\r\x1b[K${line.slice(0, cols - 1)}`);
     }
 
     finish(message) {
-        if (this.tty) process.stdout.write('\r\x1b[K');
+        if (this.tty) process.stderr.write('\r\x1b[K');
         if (message) console.log(message);
     }
 }

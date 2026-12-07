@@ -7,6 +7,10 @@ const { spawnSync } = require('child_process');
 const extract = require('../src/extract');
 const { tmpDir, buildCustomHeader } = require('./helpers');
 
+// Node 18's test runner reads results from the child's stdout and fails ("Unable to
+// deserialize cloned data") when the code under test prints there.
+console.log = () => {};
+
 const SQL = '--\n-- PostgreSQL database dump\n--\n\n-- Dumped from database version 15.4\n-- Dumped by pg_dump version 16.2\n\nCREATE TABLE t (id int);\n';
 
 test('detectContentType recognises gzip, custom, tar and sql', () => {
